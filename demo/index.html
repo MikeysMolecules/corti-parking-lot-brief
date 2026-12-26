@@ -89,18 +89,126 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
     return v;
   }
 
-  function redact(text) {
-    return String(text)
-      .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[SSN REDACTED]")
-      .replace(/\b(?:MRN|medical record(?: number)?)\s*(?:is|:|#)?\s*[A-Za-z0-9-]{3,}/gi, "[MRN REDACTED]")
-      .replace(/\b(?:DOB|date of birth|born on)\s*(?:is|:)?\s*\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}/gi, "[DOB REDACTED]")
-      .replace(/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, "[PHONE REDACTED]")
-      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL REDACTED]")
-      .replace(/\b\d{1,6}\s+(?:[A-Za-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl)\b\.?/gi, "[ADDRESS REDACTED]");
+  function normalizeForRedaction(text) {
+    var out = "";
+    var chars = Array.from(String(text));
+    for (var i = 0; i < chars.length; i++) {
+      var c = chars[i].codePointAt(0);
+      if (c === 0x00ad || c === 0x034f || c === 0x061c || c === 0x180e) continue;
+      if (c >= 0x200b && c <= 0x200f) continue;
+      if (c >= 0x2060 && c <= 0x2064) continue;
+      if (c === 0xfeff) continue;
+      if ((c >= 0x2010 && c <= 0x2015) || c === 0x2212 || c === 0xfe58 || c === 0xfe63 || c === 0xff0d) { out += "-"; continue; }
+      out += chars[i];
+    }
+    return out.normalize("NFKC");
   }
+  var DATE_VALUE = "(?:\\d{1,4}[\\/.-]\\d{1,2}[\\/.-]\\d{1,4}|[A-Z][a-z]+ \\d{1,2},? \\d{4}|\\d{1,2} [A-Z][a-z]+,? \\d{4})";
+  var REDACTIONS = [
+    [/\b\d{3}-\d{2}-\d{4}\b/g, "[SSN REDACTED]"],
+    [/\b\d{3} \d{2} \d{4}\b/g, "[SSN REDACTED]"],
+    [/\b(?:SSN|S\.S\.N\.|social security(?: number| no\.?| #)?)\s*(?:is|was|:|#|number|no\.?)?\s*\d{9}\b/gi, "[SSN REDACTED]"],
+    [/\b(?:MRN|medical record(?: number| no\.?)?|record number|chart number)\s*(?:is|:|#|number)?\s*[A-Za-z0-9-]{3,}/gi, "[MRN REDACTED]"],
+    [new RegExp("\\b(?:DOB|D\\.O\\.B\\.|date of birth|birth ?date|birthday|born)\\b\\s*(?:on|is|was|recorded as|listed as|given as|as|:|=)?\\s*" + DATE_VALUE, "gi"), "[DOB REDACTED]"],
+    [/Bearer\s+[A-Za-z0-9._~+\/-]{1,4096}=*/gi, "Bearer [SECRET REDACTED]"],
+    [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[SECRET REDACTED]"],
+    [/\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/g, "[SECRET REDACTED]"],
+    [/\bAKIA[0-9A-Z]{16}\b/g, "[SECRET REDACTED]"],
+    [/(?<![A-Za-z0-9_])(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza)[A-Za-z0-9_-]{10,}/g, "[SECRET REDACTED]"],
+    [/\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|password|passwd|secret)\b\s*[:=]\s*["']?[^\s"',;]+/gi, "[SECRET REDACTED]"],
+    [/(?:\+?1[\s.-]?)?\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}\b/g, "[PHONE REDACTED]"],
+    [/(?:\+?1[\s.-]?)?\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b/g, "[PHONE REDACTED]"],
+    [/\b\d{10}\b/g, "[PHONE REDACTED]"],
+    [/\b(?:call|called|calling|phone|telephone|tel|dial|text|reach)\b(?:\s+(?:us|me|the office|the clinic|your clinic|back|at|on|number|no\.?|:|#)){0,3}\s*\(?\d{3}\)?[-.\s]\d{4}\b/gi, "[PHONE REDACTED]"],
+    [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])/g, "[EMAIL REDACTED]"],
+    [/\b\d{1,6}\s+(?:[A-Za-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Parkway|Pkwy|Circle|Cir)\b\.?(?:\s+(?:Apt|Apartment|Suite|Unit)\.?\s*[A-Za-z0-9-]+)?/gi, "[ADDRESS REDACTED]"],
+    [/\b\d{1,6}\s+(?:(?:North|South|East|West|N|S|E|W)\.?\s+)?(?:Highway|Hwy|Route|Rte|Rt|County Road|State Road|Farm Road)\b\.?\s*(?:No\.?\s*)?\d{1,5}[A-Za-z]?\b/gi, "[ADDRESS REDACTED]"],
+    [/\b(?:P\.?\s?O\.?\s+Box|Post Office Box)\s*#?\s*\d{1,8}\b/gi, "[ADDRESS REDACTED]"],
+  ];
+  function isWordChar(ch) { return ch !== undefined && /[\p{L}\p{N}_]/u.test(ch); }
+  function replaceLiteral(text, lit, replacement) {
+    var hay = text.toLowerCase();
+    var needle = lit.toLowerCase();
+    if (!needle) return text;
+    var out = "";
+    var from = 0;
+    for (;;) {
+      var at = hay.indexOf(needle, from);
+      if (at < 0) break;
+      var before = at > 0 ? text[at - 1] : undefined;
+      var afterIdx = at + needle.length;
+      var after = afterIdx < text.length ? text[afterIdx] : undefined;
+      var leftOk = !(isWordChar(needle[0]) && isWordChar(before));
+      var rightOk = !(isWordChar(needle[needle.length - 1]) && isWordChar(after));
+      if (leftOk && rightOk) { out += text.slice(from, at) + replacement; from = afterIdx; }
+      else { out += text.slice(from, at + 1); from = at + 1; }
+    }
+    return out + text.slice(from);
+  }
+  function redact(text, lits) {
+    var out = normalizeForRedaction(text);
+    var list = [];
+    (lits || []).forEach(function (l) {
+      if (typeof l !== "string") return;
+      var n = normalizeForRedaction(l).trim();
+      if (n.length >= 2) list.push(n);
+    });
+    list.sort(function (a, b) { return b.length - a.length; });
+    list.forEach(function (l) { out = replaceLiteral(out, l, "[IDENTIFIER REDACTED]"); });
+    REDACTIONS.forEach(function (pair) { out = out.replace(pair[0], pair[1]); });
+    return out;
+  }
+  function patientLiterals(p) {
+    var lits = [];
+    if (Array.isArray(p.name)) p.name.forEach(function (n) {
+      if (!n || typeof n !== "object") return;
+      if (typeof n.text === "string") lits.push(n.text);
+      if (typeof n.family === "string") lits.push(n.family);
+      (Array.isArray(n.given) ? n.given : []).forEach(function (g) { if (typeof g === "string") lits.push(g); });
+    });
+    if (typeof p.id === "string") lits.push(p.id);
+    if (typeof p.birthDate === "string") {
+      var bd = p.birthDate.trim();
+      lits.push(bd);
+      var m = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(bd);
+      if (m) {
+        var y = m[1], mo = m[2], d = m[3], moN = String(+mo), dN = String(+d);
+        ["/", "-", "."].forEach(function (sep) {
+          lits.push(mo + sep + d + sep + y, moN + sep + dN + sep + y, d + sep + mo + sep + y);
+        });
+        lits.push(mo + d + y);
+        var mn = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][+mo - 1];
+        if (mn) lits.push(mn + " " + dN + ", " + y, mn + " " + dN + " " + y, dN + " " + mn + " " + y);
+      }
+    }
+    [["telecom", "value"], ["identifier", "value"]].forEach(function (f) {
+      if (Array.isArray(p[f[0]])) p[f[0]].forEach(function (x) { if (x && typeof x[f[1]] === "string") lits.push(x[f[1]]); });
+    });
+    if (Array.isArray(p.address)) p.address.forEach(function (a) { if (a && Array.isArray(a.line)) a.line.forEach(function (l) { if (typeof l === "string") lits.push(l); }); });
+    return lits;
+  }
+  function collectContainedPatients(node, lits, depth) {
+    if (depth > 64 || !node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(function (x) { collectContainedPatients(x, lits, depth + 1); }); return; }
+    if (Array.isArray(node.contained)) node.contained.forEach(function (c) {
+      if (c && typeof c === "object" && c.resourceType === "Patient") lits.push.apply(lits, patientLiterals(c));
+      collectContainedPatients(c, lits, depth + 1);
+    });
+    Object.keys(node).forEach(function (k) { if (k !== "contained") collectContainedPatients(node[k], lits, depth + 1); });
+  }
+  var NEGATED_STOP = /\b(?:do not|don't|dont|never|not to|should not|shouldn't|must not|no need to)\s+(?:\w+\s+){0,2}?(?:stop|discontinue|hold|quit|cease)\b|\b(?:continue|keep|resume)\s+(?:\w+\s+){0,2}?(?:taking|using)\b/i;
+  var STOP_MED = /\b(?:stop|stops|stopped|stopping|discontinue|discontinued|discontinuing|quit|hold|holding|held|cease|no longer (?:take|taking|use|using)|came off|taken off|weaned off)\b/i;
+  function isStoppedMed(t) { return !NEGATED_STOP.test(t) && STOP_MED.test(t); }
+  function stoppedLine(x) {
+    var t = x.trim();
+    var end = /[.!?](?![\s\S])/.test(t) ? "" : ".";
+    if (/^(?:stopped|cancelled|on hold|completed course|not confirmed|status unknown|not taken)\b/i.test(t)) return t + end + " Do not keep taking it unless your clinician tells you to.";
+    return "Stopped or on hold: " + t + end + " Do not keep taking it unless your clinician tells you to.";
+  }
+  var INACTIVE_REQ = { stopped: "Stopped: ", cancelled: "Cancelled: ", "on-hold": "On hold: ", completed: "Completed course, do not restart unless told: ", draft: "Not confirmed as active, check with your clinician: ", unknown: "Status unknown, check with your clinician: " };
 
   var RED = /\b(?:call (?:us|the office|the clinic|911|your doctor|the doctor)|go to (?:the )?(?:emergency|er|hospital)|emergency|911|if you (?:have|develop|notice|feel|experience)|return if|gets worse)\b/i;
-  var MED = /\b(?:take|taking|start|stop|increase|decrease|prescrib\w*|refill\w*|dose|mg|mcg|tablet|inhaler|medication|medicine)\b/i;
+  var MED = /\b(?:take|taking|start|starting|started|stop|stopping|stopped|discontinu\w*|hold|holding|held|increase|increased|decrease|decreased|prescrib\w*|refill\w*|dose|dosage|tablet|capsule|mg|mcg|inhaler|puffs?|medication|medicine)\b/i;
   var FOLLOW = /\b(?:follow[ -]?up|come back|return in|appointment|in \d+ (?:days?|weeks?|months?)|in (?:one|two|three|four|six|a) (?:days?|weeks?|months?)|next (?:week|month)|blood test|referral)\b/i;
 
   function sentences(text) {
@@ -109,7 +217,7 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
   function classify(text, out) {
     sentences(text).forEach(function (s) {
       if (RED.test(s)) out.redFlags.push(s);
-      else if (MED.test(s)) out.meds.push(s);
+      else if (MED.test(s) || STOP_MED.test(s)) { if (isStoppedMed(s)) out.stoppedMeds.push(s); else out.meds.push(s); }
       else if (FOLLOW.test(s)) out.followUps.push(s);
       else out.changed.push(s);
     });
@@ -130,7 +238,7 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
   }
 
   function extract(doc) {
-    var out = { changed: [], meds: [], followUps: [], redFlags: [] };
+    var out = { changed: [], meds: [], stoppedMeds: [], followUps: [], redFlags: [] };
     var anchor = null;
     var names = [];
     if (doc.type === "transcript" && Array.isArray(doc.data)) {
@@ -144,15 +252,16 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
     } else if (Array.isArray(doc.fact)) {
       doc.fact.forEach(function (f) {
         if (f.isDiscarded === true) return;
-        if (/medication/.test(f.group || "")) out.meds.push(f.text);
+        if (/medication|medicine|drug/.test(f.group || "")) { if (isStoppedMed(f.text)) out.stoppedMeds.push(f.text); else out.meds.push(f.text); }
         else if (/plan/.test(f.group || "")) classify(f.text, out);
         else out.changed.push(f.text);
       });
     } else if (doc.resourceType === "Bundle") {
       doc.entry.forEach(function (e) {
         var r = e.resource;
-        if (r.resourceType === "Patient" && Array.isArray(r.name)) {
-          r.name.forEach(function (n) { if (n.family) names.push(n.family); (n.given || []).forEach(function (g) { names.push(g); }); });
+        collectContainedPatients(r, names, 0);
+        if (r.resourceType === "Patient") {
+          names.push.apply(names, patientLiterals(r));
         } else if (r.resourceType === "Encounter" && r.period && r.period.start) {
           anchor = r.period.start.slice(0, 10);
         } else if (r.resourceType === "Condition") {
@@ -160,19 +269,25 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
           if (statusCode(r.verificationStatus) === "refuted") t = "Ruled out: " + t;
           out.changed.push(t);
         } else if (r.resourceType === "MedicationRequest") {
+          if (r.status === "entered-in-error") return;
           var dose = (r.dosageInstruction || []).map(function (d) { return d.text; }).join("; ");
-          out.meds.push(codeText(r.medicationCodeableConcept) + (dose ? ". " + dose : ""));
+          var medName = codeText(r.medicationCodeableConcept);
+          if (Object.prototype.hasOwnProperty.call(INACTIVE_REQ, r.status)) {
+            out.stoppedMeds.push((INACTIVE_REQ[r.status] + (medName || "Medicine") + (dose ? ". Previous directions: " + dose : "")).trim());
+          } else {
+            out.meds.push(medName + (dose ? ". " + dose : ""));
+          }
         } else if (r.resourceType === "CarePlan") {
           classify(r.description || "", out);
         }
       });
     }
-    ["changed", "meds", "followUps", "redFlags"].forEach(function (k) {
-      out[k] = out[k].map(function (s) {
-        var t = redact(s);
-        names.forEach(function (n) { if (n && n.length >= 3) t = t.split(n).join("[IDENTIFIER REDACTED]"); });
-        return t;
-      });
+    ["changed", "meds", "stoppedMeds", "followUps", "redFlags"].forEach(function (k) {
+      out[k] = out[k].map(function (x) { return redact(x, names); });
+    });
+    var LEFT_OUT = "More items were left out. Ask your clinician to review the full record.";
+    [["changed", 12], ["meds", 12], ["stoppedMeds", 12], ["followUps", 12], ["redFlags", 24]].forEach(function (pair) {
+      if (out[pair[0]].length > pair[1]) out[pair[0]] = out[pair[0]].slice(0, pair[1]).concat([LEFT_OUT]);
     });
     return { sections: out, anchor: anchor };
   }
@@ -188,56 +303,114 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
     var lines = [audience === "caregiver" ? "Visit summary for the patient and approved caregiver" : "Your visit summary", ""];
     [["What changed", "changed"], ["Medicines and schedule", "meds"], ["Follow up steps", "followUps"], ["Call back if you notice", "redFlags"]].forEach(function (pair) {
       lines.push(pair[0]);
-      (s[pair[1]].length ? s[pair[1]] : [NONE[pair[1]]]).forEach(function (x) { lines.push("- " + cap(x)); });
+      if (pair[1] === "meds") {
+        var stopped = s.stoppedMeds || [];
+        if (s.meds.length) s.meds.forEach(function (x) { lines.push("- " + cap(x)); });
+        else if (!stopped.length) lines.push("- " + NONE.meds);
+        stopped.forEach(function (x) { lines.push("- " + cap(stoppedLine(x))); });
+      } else {
+        (s[pair[1]].length ? s[pair[1]] : [NONE[pair[1]]]).forEach(function (x) { lines.push("- " + cap(x)); });
+      }
       lines.push("");
     });
     lines.push("Your clinician reviewed and approved this summary. If anything here does not match what your clinician told you, follow your clinician.");
     return lines.join("\n");
   }
   function voiceText(s, audience) {
-    var parts = [audience === "caregiver" ? "Here is the visit summary for the patient and approved caregiver." : "Here is your visit summary."];
-    [["What changed.", "changed"], ["Medicines.", "meds"], ["Follow up.", "followUps"], ["Call back if you notice.", "redFlags"]].forEach(function (pair) {
-      parts.push(pair[0]);
-      (s[pair[1]].length ? s[pair[1]] : [NONE[pair[1]]]).forEach(function (x) { parts.push(cap(x)); });
-    });
-    parts.push("Your clinician approved this summary.");
-    var words = [];
-    var trimmed = false;
-    parts.forEach(function (p) {
-      var w = p.split(/\s+/).filter(Boolean);
-      if (words.length + w.length > 140) { trimmed = true; return; }
-      if (!trimmed) words = words.concat(w);
-    });
-    return words.join(" ") + (trimmed ? " The written summary has the rest." : "");
+    var words = function (p) { return p.split(/\s+/).filter(Boolean); };
+    var intro = audience === "caregiver" ? "Here is the visit summary for the patient and approved caregiver." : "Here is your visit summary.";
+    var closing = "Your clinician approved this summary.";
+    var trailer = " The written summary has the rest.";
+    var section = function (label, list, none) {
+      var parts = [label];
+      (list.length ? list : [none]).forEach(function (x) { parts.push(cap(x)); });
+      return parts;
+    };
+    var red = section("Call back if you notice.", s.redFlags, NONE.redFlags);
+    var medsList = s.meds.concat((s.stoppedMeds || []).map(stoppedLine));
+    var rest = section("Medicines.", medsList, NONE.meds).concat(section("Follow up.", s.followUps, NONE.followUps), section("What changed.", s.changed, NONE.changed));
+    var count = function (parts) { return parts.reduce(function (n, p) { return n + words(p).length; }, 0); };
+    var budget = 140 - words(intro).length - words(closing).length - words(trailer.trim()).length;
+    var redWords = count(red), restWords = count(rest);
+    var redBudget = budget, restBudget = budget;
+    if (redWords + restWords > budget) {
+      redBudget = Math.min(redWords, Math.max(Math.floor(budget / 2), budget - restWords));
+      restBudget = budget - redBudget;
+    }
+    var take = function (parts, limit) {
+      var out = [], used = 0, cut = false;
+      for (var i = 0; i < parts.length; i++) {
+        var w = words(parts[i]);
+        if (used + w.length > limit) { cut = true; break; }
+        used += w.length;
+        out = out.concat(w);
+      }
+      return { words: out, cut: cut };
+    };
+    var a = take(red, redBudget), b = take(rest, restBudget);
+    return words(intro).concat(a.words, b.words, words(closing)).join(" ") + (a.cut || b.cut ? trailer : "");
   }
   function pad(n) { return String(n).padStart(2, "0"); }
+  function ymdDash(d) { return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()); }
   function ymd(d) { return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()); }
   function addDays(iso, n) { var p = iso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n)); }
   function esc(v) { return String(v).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n|\r|\n/g, "\\n"); }
-  function icsText(s, anchor) {
+  function addMonthsIso(iso, n) {
+    var p = iso.split("-").map(Number);
+    var total = p[0] * 12 + (p[1] - 1) + n;
+    var y = Math.floor(total / 12), m = (total % 12) + 1;
+    var d = Math.min(p[2], daysInMonth(y, m));
+    return y + "-" + pad(m) + "-" + pad(d);
+  }
+  function fnv(str, seed) {
+    var h = seed >>> 0;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return ("00000000" + h.toString(16)).slice(-8);
+  }
+  function stampUtc(v) {
+    var ms = Date.parse(v);
+    if (!isFinite(ms)) return "19700101T000000Z";
+    var d = new Date(ms);
+    return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + "Z";
+  }
+  function medTimes(text) {
+    var t = text.toLowerCase();
+    if (/\b(?:twice (?:a|per) day|two times (?:a|per) day|every 12 hours|morning and (?:night|evening))\b/.test(t)) return ["080000", "200000"];
+    if (/\b(?:three times (?:a|per) day|every 8 hours)\b/.test(t)) return ["080000", "140000", "200000"];
+    if (/\b(?:four times (?:a|per) day|every 6 hours)\b/.test(t)) return ["080000", "120000", "160000", "200000"];
+    if (/\b(?:at bedtime|every night|nightly|before bed)\b/.test(t)) return ["210000"];
+    if (/\bevery morning\b/.test(t)) return ["080000"];
+    return ["090000"];
+  }
+  function icsText(s, anchor, approvedAt) {
     var L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ISU//corti-parking-lot-brief 0.1.0//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
-    s.meds.forEach(function (m) {
-      var times = /twice a day/i.test(m) ? ["080000", "200000"] : ["090000"];
-      times.forEach(function (t) {
-        L.push("BEGIN:VEVENT", "DTSTART:" + anchor.replace(/-/g, "") + "T" + t, "RRULE:FREQ=DAILY;COUNT=30", "SUMMARY:Medicine reminder", "DESCRIPTION:" + esc(m), "END:VEVENT");
+    var stamp = stampUtc(approvedAt);
+    var seed = JSON.stringify(s) + "|" + anchor.replace(/-/g, "");
+    var uid = function (n) { return fnv(seed + "|" + n, 2166136261) + fnv(seed + "|" + n, 2166136261 ^ 0x5bd1e995) + fnv(n + "|" + seed, 0x811c9dc5) + fnv(seed + n, 0x01000193) + "@corti-parking-lot-brief"; };
+    s.meds.forEach(function (m, i) {
+      medTimes(m).forEach(function (t, j) {
+        L.push("BEGIN:VEVENT", "UID:" + uid("med-" + i + "-" + j), "DTSTAMP:" + stamp, "DTSTART:" + anchor.replace(/-/g, "") + "T" + t, "RRULE:FREQ=DAILY;COUNT=30", "SUMMARY:Medicine reminder", "DESCRIPTION:" + esc(m), "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Medicine reminder", "TRIGGER:PT0M", "END:VALARM", "END:VEVENT");
       });
     });
-    s.followUps.forEach(function (f) {
-      var m = /\bin (\d{1,3}|one|two|three|four|six) (day|week|month)s?\b/i.exec(f);
-      var words = { one: 1, two: 2, three: 3, four: 4, six: 6 };
-      var day = addDays(anchor, 7);
+    s.followUps.forEach(function (f, i) {
+      var m = /\b(?:in|after)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|ten|twelve|a)\s+(day|week|month)s?\b/i.exec(f);
+      var words = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, ten: 10, twelve: 12, a: 1 };
+      var day = ymdDash(addDays(anchor, 7));
+      var iso = /\bon (\d{4}-\d{2}-\d{2})\b/.exec(f);
       if (m) {
         var n = /^\d+(?![\s\S])/.test(m[1]) ? +m[1] : words[m[1].toLowerCase()];
         var unit = m[2].toLowerCase();
-        day = addDays(anchor, unit === "day" ? n : unit === "week" ? n * 7 : n * 30);
-      }
-      var remind = new Date(day.getTime() - 86400000);
-      L.push("BEGIN:VEVENT", "DTSTART;VALUE=DATE:" + ymd(remind), "SUMMARY:Follow up reminder", "DESCRIPTION:" + esc(f), "END:VEVENT");
+        if (n && n <= 365) day = unit === "month" ? addMonthsIso(anchor, n) : ymdDash(addDays(anchor, unit === "day" ? n : n * 7));
+      } else if (/\bnext week\b/i.test(f)) day = ymd(addDays(anchor, 7));
+      else if (/\bnext month\b/i.test(f)) day = addMonthsIso(anchor, 1);
+      else if (iso && validDate(+iso[1].slice(0, 4), +iso[1].slice(5, 7), +iso[1].slice(8, 10))) day = iso[1];
+      var remindD = addDays(day, -1);
+      var remind = remindD.getTime() < addDays(anchor, 0).getTime() ? anchor : ymdDash(remindD);
+      L.push("BEGIN:VEVENT", "UID:" + uid("follow-" + i), "DTSTAMP:" + stamp, "DTSTART;VALUE=DATE:" + remind.replace(/-/g, ""), "DTEND;VALUE=DATE:" + ymd(addDays(remind, 1)), "SUMMARY:Follow up reminder", "DESCRIPTION:" + esc(f), "END:VEVENT");
     });
     L.push("END:VCALENDAR");
     return L.join("\r\n");
   }
-
   function render() {
     var doc = FIXTURES[el("fixture").value];
     var reasons = [];
@@ -266,7 +439,7 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; paddin
     status.textContent = "Unlocked by clinician sign off. Identifiers are redacted.";
     setText("brief", briefText(x.sections, audience));
     setText("voice", voiceText(x.sections, audience));
-    setText("ics", icsText(x.sections, anchor));
+    setText("ics", icsText(x.sections, anchor, el("approvedAt").value.trim()));
   }
 
   var sel = el("fixture");

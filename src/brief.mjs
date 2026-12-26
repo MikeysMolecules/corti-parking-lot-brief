@@ -111,29 +111,93 @@ function escapeRegex(text) {
   return out;
 }
 
+// Invisible format characters (soft hyphen, zero width, word joiner, bidi marks, BOM)
+// and Unicode dash or minus characters are normalized before any pattern runs, so an
+// identifier split by an invisible character or written with a Unicode dash is still matched.
+function normalizeForRedaction(text) {
+  let out = "";
+  for (const ch of String(text)) {
+    const c = ch.codePointAt(0);
+    if (c === 0x00ad || c === 0x034f || c === 0x061c || c === 0x180e) continue;
+    if (c >= 0x200b && c <= 0x200f) continue;
+    if (c >= 0x2060 && c <= 0x2064) continue;
+    if (c === 0xfeff) continue;
+    if ((c >= 0x2010 && c <= 0x2015) || c === 0x2212 || c === 0xfe58 || c === 0xfe63 || c === 0xff0d) {
+      out += "-";
+      continue;
+    }
+    out += ch;
+  }
+  return out.normalize("NFKC");
+}
+
+const DATE_VALUE = "(?:\\d{1,4}[\\/.-]\\d{1,2}[\\/.-]\\d{1,4}|[A-Z][a-z]+ \\d{1,2},? \\d{4}|\\d{1,2} [A-Z][a-z]+,? \\d{4})";
+
+// Every pattern is linear: unbounded runs either carry a leading boundary so a match
+// attempt cannot restart inside a run, or are length bounded.
 const REDACTIONS = [
   [/\b\d{3}-\d{2}-\d{4}\b/g, "[SSN REDACTED]"],
   [/\b\d{3} \d{2} \d{4}\b/g, "[SSN REDACTED]"],
+  [/\b(?:SSN|S\.S\.N\.|social security(?: number| no\.?| #)?)\s*(?:is|was|:|#|number|no\.?)?\s*\d{9}\b/gi, "[SSN REDACTED]"],
   [/\b(?:MRN|medical record(?: number| no\.?)?|record number|chart number)\s*(?:is|:|#|number)?\s*[A-Za-z0-9-]{3,}/gi, "[MRN REDACTED]"],
-  [/\b(?:DOB|D\.O\.B\.|date of birth|born on|birth ?date)\s*(?:is|:)?\s*(?:\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}|[A-Z][a-z]+ \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]+ \d{4})/gi, "[DOB REDACTED]"],
-  [/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, "[PHONE REDACTED]"],
-  [/\b\d{10}\b/g, "[PHONE REDACTED]"],
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL REDACTED]"],
-  [/\b\d{1,6}\s+(?:[A-Za-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Parkway|Pkwy|Circle|Cir)\b\.?(?:\s+(?:Apt|Apartment|Suite|Unit)\.?\s*[A-Za-z0-9-]+)?/gi, "[ADDRESS REDACTED]"],
-  [/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [SECRET REDACTED]"],
-  [/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[SECRET REDACTED]"],
+  [new RegExp("\\b(?:DOB|D\\.O\\.B\\.|date of birth|birth ?date|birthday|born)\\b\\s*(?:on|is|was|recorded as|listed as|given as|as|:|=)?\\s*" + DATE_VALUE, "gi"), "[DOB REDACTED]"],
+  [/Bearer\s+[A-Za-z0-9._~+\/-]{1,4096}=*/gi, "Bearer [SECRET REDACTED]"],
+  [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[SECRET REDACTED]"],
   [/\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/g, "[SECRET REDACTED]"],
   [/\bAKIA[0-9A-Z]{16}\b/g, "[SECRET REDACTED]"],
+  [/(?<![A-Za-z0-9_])(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza)[A-Za-z0-9_-]{10,}/g, "[SECRET REDACTED]"],
   [/\b(?:api[_-]?key|client[_-]?secret|access[_-]?token|password|passwd|secret)\b\s*[:=]\s*["']?[^\s"',;]+/gi, "[SECRET REDACTED]"],
+  [/(?:\+?1[\s.-]?)?\(\d{3}\)[\s.-]?\d{3}[\s.-]?\d{4}\b/g, "[PHONE REDACTED]"],
+  [/(?:\+?1[\s.-]?)?\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b/g, "[PHONE REDACTED]"],
+  [/\b\d{10}\b/g, "[PHONE REDACTED]"],
+  [/\b(?:call|called|calling|phone|telephone|tel|dial|text|reach)\b(?:\s+(?:us|me|the office|the clinic|your clinic|back|at|on|number|no\.?|:|#)){0,3}\s*\(?\d{3}\)?[-.\s]\d{4}\b/gi, "[PHONE REDACTED]"],
+  [/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])/g, "[EMAIL REDACTED]"],
+  [/\b\d{1,6}\s+(?:[A-Za-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl|Terrace|Parkway|Pkwy|Circle|Cir)\b\.?(?:\s+(?:Apt|Apartment|Suite|Unit)\.?\s*[A-Za-z0-9-]+)?/gi, "[ADDRESS REDACTED]"],
+  [/\b\d{1,6}\s+(?:(?:North|South|East|West|N|S|E|W)\.?\s+)?(?:Highway|Hwy|Route|Rte|Rt|County Road|State Road|Farm Road)\b\.?\s*(?:No\.?\s*)?\d{1,5}[A-Za-z]?\b/gi, "[ADDRESS REDACTED]"],
+  [/\b(?:P\.?\s?O\.?\s+Box|Post Office Box)\s*#?\s*\d{1,8}\b/gi, "[ADDRESS REDACTED]"],
 ];
 
-export function redactPhi(text, extraLiterals = []) {
-  let out = String(text);
-  for (const lit of extraLiterals) {
-    if (typeof lit === "string" && lit.trim().length >= 3) {
-      out = out.replace(new RegExp(escapeRegex(lit.trim()), "gi"), "[IDENTIFIER REDACTED]");
+function isWordChar(ch) {
+  return ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
+}
+
+// Replace a literal on word boundaries, scanning linearly (indexOf, no regex backtracking).
+function replaceLiteral(text, lit, replacement) {
+  const hay = text.toLowerCase();
+  const needle = lit.toLowerCase();
+  if (!needle) return text;
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const at = hay.indexOf(needle, from);
+    if (at < 0) break;
+    const before = at > 0 ? text[at - 1] : undefined;
+    const afterIdx = at + needle.length;
+    const after = afterIdx < text.length ? text[afterIdx] : undefined;
+    const leftOk = !(isWordChar(needle[0]) && isWordChar(before));
+    const rightOk = !(isWordChar(needle[needle.length - 1]) && isWordChar(after));
+    if (leftOk && rightOk) {
+      out += text.slice(from, at) + replacement;
+      from = afterIdx;
+    } else {
+      out += text.slice(from, at + 1);
+      from = at + 1;
     }
   }
+  return out + text.slice(from);
+}
+
+export function redactPhi(text, extraLiterals = []) {
+  let out = normalizeForRedaction(text);
+  const lits = [];
+  for (const lit of extraLiterals) {
+    if (typeof lit !== "string") continue;
+    const l = normalizeForRedaction(lit).trim();
+    if (l.length >= 2) lits.push(l);
+  }
+  // Longest first so a full name is replaced before its parts.
+  lits.sort((a, b) => b.length - a.length);
+  for (const lit of lits) out = replaceLiteral(out, lit, "[IDENTIFIER REDACTED]");
   for (const [re, rep] of REDACTIONS) out = out.replace(re, rep);
   return out;
 }
@@ -322,7 +386,38 @@ function patientLiterals(p) {
       }
     }
   }
-  if (hasOwn(p, "birthDate") && typeof p.birthDate !== "string") block("PLB003", "Patient birthDate is not a string");
+  if (hasOwn(p, "birthDate")) {
+    if (typeof p.birthDate !== "string") block("PLB003", "Patient birthDate is not a string");
+    const bd = p.birthDate.trim();
+    if (bd) {
+      lits.push(bd);
+      const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?(?!\d)/.exec(bd);
+      if (m && m[2] && m[3]) {
+        const y = m[1];
+        const mo = m[2];
+        const d = m[3];
+        const moN = String(Number(mo));
+        const dN = String(Number(d));
+        for (const sep of ["/", "-", "."]) {
+          lits.push(mo + sep + d + sep + y);
+          lits.push(moN + sep + dN + sep + y);
+          lits.push(d + sep + mo + sep + y);
+        }
+        lits.push(mo + d + y);
+        const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        const mn = MONTHS[Number(mo) - 1];
+        if (mn) {
+          lits.push(mn + " " + dN + ", " + y);
+          lits.push(mn + " " + dN + " " + y);
+          lits.push(dN + " " + mn + " " + y);
+        }
+      }
+    }
+  }
+  if (hasOwn(p, "id")) {
+    if (typeof p.id !== "string") block("PLB003", "Patient id is not a string");
+    if (p.id.trim()) lits.push(p.id.trim());
+  }
   const listField = (field, sub, what) => {
     if (!hasOwn(p, field)) return;
     if (!Array.isArray(p[field])) block("PLB003", what + " is not an array");
@@ -341,6 +436,39 @@ function patientLiterals(p) {
   return lits;
 }
 
+// Medication statuses that must never produce a "take this" reminder.
+const MED_INACTIVE_REQUEST = new Map([
+  ["stopped", "Stopped: "],
+  ["cancelled", "Cancelled: "],
+  ["on-hold", "On hold: "],
+  ["completed", "Completed course, do not restart unless told: "],
+  ["draft", "Not confirmed as active, check with your clinician: "],
+  ["unknown", "Status unknown, check with your clinician: "],
+]);
+const MED_INACTIVE_STATEMENT = new Map([
+  ["stopped", "Stopped: "],
+  ["on-hold", "On hold: "],
+  ["completed", "Completed course, do not restart unless told: "],
+  ["not-taken", "Not taken: "],
+  ["cancelled", "Cancelled: "],
+  ["unknown", "Status unknown, check with your clinician: "],
+]);
+
+function inactiveMedLabel(rt, status) {
+  if (typeof status !== "string") return "";
+  const map = rt === "MedicationStatement" ? MED_INACTIVE_STATEMENT : MED_INACTIVE_REQUEST;
+  return map.get(status) || "";
+}
+
+const NEGATED_STOP_RE = /\b(?:do not|don't|dont|never|not to|should not|shouldn't|must not|no need to)\s+(?:\w+\s+){0,2}?(?:stop|discontinue|hold|quit|cease)\b|\b(?:continue|keep|resume)\s+(?:\w+\s+){0,2}?(?:taking|using)\b/i;
+const STOP_MED_RE = /\b(?:stop|stops|stopped|stopping|discontinue|discontinued|discontinuing|quit|hold|holding|held|cease|no longer (?:take|taking|use|using)|came off|taken off|weaned off)\b/i;
+
+export function isStoppedMedicationText(text) {
+  const t = String(text);
+  if (NEGATED_STOP_RE.test(t)) return false;
+  return STOP_MED_RE.test(t);
+}
+
 function dosageText(r) {
   const out = [];
   for (const field of ["dosageInstruction", "dosage"]) {
@@ -355,6 +483,29 @@ function dosageText(r) {
     }
   }
   return out.filter(Boolean).join("; ");
+}
+
+// Collect identifier literals from Patient resources inside contained arrays, at any depth.
+function collectContainedPatients(node, literals, depth) {
+  if (depth > 64) block("PLB010", "contained nesting is deeper than 64");
+  if (Array.isArray(node)) {
+    for (const x of node) collectContainedPatients(x, literals, depth + 1);
+    return;
+  }
+  if (!isObject(node)) return;
+  if (hasOwn(node, "contained")) {
+    if (!Array.isArray(node.contained)) block("PLB003", "contained is not an array");
+    for (const c of node.contained) {
+      if (!isObject(c)) block("PLB003", "contained entry is not an object");
+      if (c.resourceType === "Patient") literals.push(...patientLiterals(c));
+      collectContainedPatients(c, literals, depth + 1);
+    }
+  }
+  for (const k of keysOf(node)) {
+    if (k === "contained") continue;
+    const v = node[k];
+    if (v !== null && typeof v === "object") collectContainedPatients(v, literals, depth + 1);
+  }
 }
 
 function extractBundle(bundle) {
@@ -373,6 +524,7 @@ function extractBundle(bundle) {
     const r = e.resource;
     if (typeof r.resourceType !== "string") block("PLB003", "resource resourceType is not a string");
     const rt = r.resourceType;
+    collectContainedPatients(r, literals, 0);
     if (hasOwn(r, "status") && typeof r.status !== "string") block("PLB003", rt + " status is not a string");
     if (rt === "Patient") {
       patients++;
@@ -441,7 +593,7 @@ function extractBundle(bundle) {
       continue;
     }
     if (rt === "MedicationRequest" || rt === "MedicationStatement") {
-      if (r.status === "entered-in-error" || r.status === "cancelled") continue;
+      if (r.status === "entered-in-error") continue;
       let med = "";
       if (hasOwn(r, "medicationCodeableConcept")) med = codeText(r.medicationCodeableConcept);
       else if (hasOwn(r, "medicationReference")) {
@@ -452,10 +604,12 @@ function extractBundle(bundle) {
         }
       }
       const dose = dosageText(r);
-      let prefix = "";
-      if (r.status === "stopped") prefix = "Stopped: ";
-      else if (r.status === "on-hold") prefix = "On hold: ";
-      if (med || dose) items.push({ kind: "med", text: (prefix + (med || "Medicine") + (dose ? ". " + dose : "")).trim() });
+      const inactive = inactiveMedLabel(rt, r.status);
+      if (inactive) {
+        if (med || dose) items.push({ kind: "med_stopped", text: (inactive + (med || "Medicine") + (dose ? ". Previous directions: " + dose : "")).trim() });
+        continue;
+      }
+      if (med || dose) items.push({ kind: "med", text: ((med || "Medicine") + (dose ? ". " + dose : "")).trim() });
       continue;
     }
     if (rt === "CarePlan" || rt === "ServiceRequest") {
@@ -571,7 +725,7 @@ function factsToItems(facts) {
     if (f.text === "") continue;
     const g = f.group;
     if (/plan|follow|instruction|recommend/.test(g)) items.push({ kind: "plan", text: f.text });
-    else if (/medication|medicine|drug/.test(g)) items.push({ kind: "med", text: f.text });
+    else if (/medication|medicine|drug/.test(g)) items.push({ kind: isStoppedMedicationText(f.text) ? "med_stopped" : "med", text: f.text });
     else if (/allerg/.test(g)) items.push({ kind: "changed", text: "Allergy: " + f.text });
     else items.push({ kind: "changed", text: f.text });
   }
@@ -642,7 +796,7 @@ function extractPayload(payload) {
 // ---------- sentence classification ----------
 
 const RED_FLAG_RE = /\b(?:call (?:us|the office|the clinic|911|your doctor|the doctor)|go to (?:the )?(?:emergency|er|hospital)|emergency|911|seek (?:care|help)|warning signs?|red flags?|if you (?:have|develop|notice|feel|experience)|come back if|return if|worsen(?:s|ing)?|gets worse)\b/i;
-const MED_RE = /\b(?:take|taking|start|starting|started|stop|stopping|stopped|increase|increased|decrease|decreased|prescrib\w*|refill\w*|dose|dosage|tablet|capsule|mg|mcg|inhaler|puffs?|medication|medicine)\b/i;
+const MED_RE = /\b(?:take|taking|start|starting|started|stop|stopping|stopped|discontinu\w*|hold|holding|held|increase|increased|decrease|decreased|prescrib\w*|refill\w*|dose|dosage|tablet|capsule|mg|mcg|inhaler|puffs?|medication|medicine)\b/i;
 const FOLLOW_RE = /\b(?:follow[ -]?up|come back|return in|see (?:you|us) (?:in|again)|appointment|in \d+ (?:days?|weeks?|months?)|in (?:one|two|three|four|six|a) (?:days?|weeks?|months?)|next (?:week|month)|labs?|blood test|blood work|referral|refer(?:red)?|schedule|recheck|repeat)\b/i;
 
 function splitSentences(text) {
@@ -654,7 +808,10 @@ function splitSentences(text) {
 
 function classifySentence(s, out) {
   if (RED_FLAG_RE.test(s)) out.redFlags.push(s);
-  else if (MED_RE.test(s)) out.meds.push(s);
+  else if (MED_RE.test(s) || STOP_MED_RE.test(s) || /\bdiscontinu\w*\b/i.test(s)) {
+    if (isStoppedMedicationText(s)) out.stoppedMeds.push(s);
+    else out.meds.push(s);
+  }
   else if (FOLLOW_RE.test(s)) out.followUps.push(s);
   else out.changed.push(s);
 }
@@ -675,22 +832,34 @@ function dedupe(list) {
   return out;
 }
 
+const LEFT_OUT = "More items were left out. Ask your clinician to review the full record.";
+
+function capSection(list, n) {
+  if (list.length <= n) return list;
+  return list.slice(0, n).concat([LEFT_OUT]);
+}
+
 function buildSections(extracted) {
-  const out = { changed: [], meds: [], followUps: [], redFlags: [] };
+  const out = { changed: [], meds: [], stoppedMeds: [], followUps: [], redFlags: [] };
   for (const t of extracted.texts) classifyText(t, out);
   for (const it of extracted.items) {
     const text = it.text.replace(/\s+/g, " ").trim();
     if (!text) continue;
-    if (it.kind === "med") out.meds.push(text);
+    if (it.kind === "med_stopped") out.stoppedMeds.push(text);
+    else if (it.kind === "med") {
+      if (isStoppedMedicationText(text)) out.stoppedMeds.push(text);
+      else out.meds.push(text);
+    }
     else if (it.kind === "plan") classifyText(text, out);
     else if (it.kind === "followup") out.followUps.push(text);
     else out.changed.push(text);
   }
   return {
-    changed: dedupe(out.changed).slice(0, 12),
-    meds: dedupe(out.meds).slice(0, 12),
-    followUps: dedupe(out.followUps).slice(0, 12),
-    redFlags: dedupe(out.redFlags).slice(0, 8),
+    changed: capSection(dedupe(out.changed), 12),
+    meds: capSection(dedupe(out.meds), 12),
+    stoppedMeds: capSection(dedupe(out.stoppedMeds), 12),
+    followUps: capSection(dedupe(out.followUps), 12),
+    redFlags: capSection(dedupe(out.redFlags), 24),
   };
 }
 
@@ -706,6 +875,12 @@ function sentenceCase(s) {
   return t[0].toUpperCase() + t.slice(1) + end;
 }
 
+function stoppedLine(s) {
+  const t = s.trim();
+  if (/^(?:stopped|cancelled|on hold|completed course|not confirmed|status unknown|not taken)\b/i.test(t)) return t + (/[.!?](?![\s\S])/.test(t) ? "" : ".") + " Do not keep taking it unless your clinician tells you to.";
+  return "Stopped or on hold: " + t + (/[.!?](?![\s\S])/.test(t) ? "" : ".") + " Do not keep taking it unless your clinician tells you to.";
+}
+
 function renderBrief(sections, audience) {
   const lines = [];
   lines.push(audience === "caregiver" ? "Visit summary for the patient and approved caregiver" : "Your visit summary");
@@ -714,7 +889,10 @@ function renderBrief(sections, audience) {
   for (const s of sections.changed.length ? sections.changed : [NONE_CHANGED]) lines.push("- " + sentenceCase(s));
   lines.push("");
   lines.push("Medicines and schedule");
-  for (const s of sections.meds.length ? sections.meds : [NONE_MEDS]) lines.push("- " + sentenceCase(s));
+  const stopped = sections.stoppedMeds || [];
+  if (sections.meds.length) for (const s of sections.meds) lines.push("- " + sentenceCase(s));
+  else if (!stopped.length) lines.push("- " + NONE_MEDS);
+  for (const s of stopped) lines.push("- " + sentenceCase(stoppedLine(s)));
   lines.push("");
   lines.push("Follow up steps");
   for (const s of sections.followUps.length ? sections.followUps : [NONE_FOLLOW]) lines.push("- " + sentenceCase(s));
@@ -733,29 +911,55 @@ function countWords(text) {
 export const VOICE_MAX_WORDS = 140;
 
 function renderVoice(sections, audience) {
-  const parts = [];
-  parts.push(audience === "caregiver" ? "Here is the visit summary for the patient and approved caregiver." : "Here is your visit summary.");
-  const say = (label, list, none) => {
-    parts.push(label);
-    for (const s of list.length ? list : [none]) parts.push(sentenceCase(s));
+  const intro = audience === "caregiver" ? "Here is the visit summary for the patient and approved caregiver." : "Here is your visit summary.";
+  const closing = "Your clinician approved this summary.";
+  const trailer = " The written summary has the rest.";
+  const section = (label, list, none) => {
+    const parts = [label];
+    for (const x of list.length ? list : [none]) parts.push(sentenceCase(x));
+    return parts;
   };
-  say("What changed.", sections.changed, NONE_CHANGED);
-  say("Medicines.", sections.meds, NONE_MEDS);
-  say("Follow up.", sections.followUps, NONE_FOLLOW);
-  say("Call back if you notice.", sections.redFlags, NONE_RED);
-  parts.push("Your clinician approved this summary.");
-  let words = [];
-  let trimmed = false;
-  for (const p of parts) {
-    const w = p.split(/\s+/).filter(Boolean);
-    if (words.length + w.length > VOICE_MAX_WORDS) {
-      trimmed = true;
-      break;
-    }
-    words = words.concat(w);
+  // Warning symptoms come first and get a reserved share of the word budget,
+  // so a long routine summary can never push them out of the voice script.
+  const red = section("Call back if you notice.", sections.redFlags, NONE_RED);
+  const stopped = sections.stoppedMeds || [];
+  const medsList = sections.meds.concat(stopped.map(stoppedLine));
+  const rest = []
+    .concat(section("Medicines.", medsList, NONE_MEDS))
+    .concat(section("Follow up.", sections.followUps, NONE_FOLLOW))
+    .concat(section("What changed.", sections.changed, NONE_CHANGED));
+  const wordsOf = (p) => p.split(/\s+/).filter(Boolean);
+  const fixed = wordsOf(intro).length + wordsOf(closing).length;
+  const budget = VOICE_MAX_WORDS - fixed - wordsOf(trailer.trim()).length;
+  const redWords = red.reduce((n, p) => n + wordsOf(p).length, 0);
+  const restWords = rest.reduce((n, p) => n + wordsOf(p).length, 0);
+  let redBudget = budget;
+  let restBudget = budget;
+  if (redWords + restWords > budget) {
+    const reserve = Math.min(redWords, Math.max(Math.floor(budget / 2), budget - restWords));
+    redBudget = reserve;
+    restBudget = budget - reserve;
   }
+  const take = (parts, limit) => {
+    const out = [];
+    let used = 0;
+    let cut = false;
+    for (const p of parts) {
+      const w = wordsOf(p);
+      if (used + w.length > limit) {
+        cut = true;
+        break;
+      }
+      used += w.length;
+      out.push(...w);
+    }
+    return { words: out, cut };
+  };
+  const a = take(red, redBudget);
+  const b = take(rest, restBudget);
+  let words = wordsOf(intro).concat(a.words, b.words, wordsOf(closing));
   let script = words.join(" ");
-  if (trimmed) script += " The written summary has the rest.";
+  if (a.cut || b.cut) script += trailer;
   return { script: script + "\n", words: countWords(script), estimatedSeconds: Math.ceil(countWords(script) / 2.5) };
 }
 
@@ -1026,6 +1230,7 @@ function processDocument(doc, options, wantIcs) {
     const redSections = {
       changed: sections.changed.map(red),
       meds: sections.meds.map(red),
+      stoppedMeds: (sections.stoppedMeds || []).map(red),
       followUps: sections.followUps.map(red),
       redFlags: sections.redFlags.map(red),
     };

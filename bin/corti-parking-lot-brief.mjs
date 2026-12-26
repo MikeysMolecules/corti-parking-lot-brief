@@ -95,6 +95,33 @@ function safeOutputPath(p) {
   return path.join(parent, path.basename(full));
 }
 
+// Fixed export error messages. Raw fs messages are never printed because they echo absolute paths.
+const SAFE_EXPORT_MESSAGES = new Set([
+  "output path is empty",
+  "output path traversal is rejected",
+  "output path escapes the working directory",
+  "output directory escapes the working directory",
+  "out dir is not a real directory",
+]);
+const EXPORT_CODE_MESSAGES = new Map([
+  ["EEXIST", "output file already exists"],
+  ["ENOENT", "output directory does not exist"],
+  ["EACCES", "output path is not writable"],
+  ["EPERM", "operation not permitted on the output path"],
+  ["ELOOP", "output path goes through a symlink loop"],
+  ["ENOTDIR", "output directory is not a directory"],
+  ["EISDIR", "output path is a directory"],
+  ["ENAMETOOLONG", "output path is too long"],
+  ["EROFS", "output location is read only"],
+  ["ENOSPC", "no space left for the output"],
+]);
+
+function exportErrorMessage(err) {
+  if (err && typeof err.code === "string" && EXPORT_CODE_MESSAGES.has(err.code)) return EXPORT_CODE_MESSAGES.get(err.code);
+  if (err && typeof err.message === "string" && SAFE_EXPORT_MESSAGES.has(err.message)) return err.message;
+  return "export failed";
+}
+
 function writeNew(file, content) {
   const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
   try {
@@ -136,7 +163,7 @@ if (!stop) {
         result.exit_code = 1;
         result.status = "ERROR";
         result.exported = false;
-        result.reasons = [{ code: "PLB042", message: clean(err && err.message ? err.message : "export failed") }];
+        result.reasons = [{ code: "PLB042", message: exportErrorMessage(err) }];
       }
     }
   } else if (wantIcs) {
