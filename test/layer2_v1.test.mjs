@@ -216,7 +216,7 @@ test("CPB-06 export errors never echo filesystem paths", () => {
 // ---------- CPB-07 ----------
 
 test("CPB-07 GitHub, Slack, and Google style tokens are redacted", () => {
-  assertNoLeak(buildFromText(facts(["Token ghp_abcdefghijklmnopqrstuvwxyz1234.", "Key AIzaSyA-1234567890abcdefghijklmnopqrstuv.", "Slack xoxb-1234567890-abcdefghij and github_pat_11ABCDEFG0abcdefghijkl."])), ["ghp_", "AIza", "xoxb-", "github_pat_"]);
+  assertNoLeak(buildFromText(facts(["Token ghp_abcdefghijklmnopqrstuvwxyz1234.", "Key AIzaSyA-1234567890abcdefghijklmnopqrstuv.", "Slack " + "xox" + "b-1234567890-abcdefghij and " + "github_" + "pat_11ABCDEFG0abcdefghijkl."])), ["ghp_", "AIza", "xoxb-", "github_pat_"]);
 });
 
 // ---------- CPB-08 ----------
