@@ -1,0 +1,45 @@
+{
+  "type": "facts",
+  "fact": [
+    {
+      "id": "f1",
+      "text": "New diagnosis of type 2 diabetes. Call back number 555-010-2233.",
+      "group": "assessment",
+      "groupId": "",
+      "isDiscarded": false,
+      "source": "core"
+    },
+    {
+      "id": "f2",
+      "text": "Start metformin 500 mg twice a day with meals.",
+      "group": "plan",
+      "groupId": "",
+      "isDiscarded": false,
+      "source": "user"
+    },
+    {
+      "id": "f3",
+      "text": "Old plan to start insulin.",
+      "group": "plan",
+      "groupId": "",
+      "isDiscarded": true,
+      "source": "core"
+    },
+    {
+      "id": "f4",
+      "text": "Follow up in 1 month.",
+      "group": "plan",
+      "groupId": "",
+      "isDiscarded": false,
+      "source": "core"
+    },
+    {
+      "id": "f5",
+      "text": "Go to the emergency room if you have chest pain.",
+      "group": "plan",
+      "groupId": "",
+      "isDiscarded": false,
+      "source": "core"
+    }
+  ]
+}

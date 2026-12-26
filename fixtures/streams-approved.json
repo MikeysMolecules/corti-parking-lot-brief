@@ -1,0 +1,67 @@
+{
+  "visit": {
+    "type": "transcript",
+    "data": [
+      {
+        "id": "s1",
+        "transcript": "Your blood pressure is better today.",
+        "delimiterBefore": "",
+        "time": {
+          "start": 1.2,
+          "end": 4
+        },
+        "final": true,
+        "speakerId": -1,
+        "participant": {
+          "channel": 0
+        }
+      },
+      {
+        "id": "s2",
+        "transcript": "We will increase lisinopril to 20 mg once a day.",
+        "delimiterBefore": " ",
+        "time": {
+          "start": 4.2,
+          "end": 8.1
+        },
+        "final": true,
+        "speakerId": -1,
+        "participant": {
+          "channel": 0
+        }
+      },
+      {
+        "id": "s3",
+        "transcript": "Please follow up in two weeks with a blood test.",
+        "delimiterBefore": " ",
+        "time": {
+          "start": 8.3,
+          "end": 12
+        },
+        "final": true,
+        "speakerId": -1,
+        "participant": {
+          "channel": 0
+        }
+      },
+      {
+        "id": "s4",
+        "transcript": "Call us if you feel dizzy or faint.",
+        "delimiterBefore": " ",
+        "time": {
+          "start": 12.1,
+          "end": 15
+        },
+        "final": true,
+        "speakerId": -1,
+        "participant": {
+          "channel": 0
+        }
+      }
+    ]
+  },
+  "clinicianApproved": true,
+  "clinicianId": "dr-demo-01",
+  "approvedAt": "2026-12-26T16:00:00-05:00",
+  "visitDate": "2026-12-26"
+}

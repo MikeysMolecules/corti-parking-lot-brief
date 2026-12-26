@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; font-src 'none'">
+<title>The Parking Lot Brief demo</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6f8; color: #1b1f23; }
+main { max-width: 980px; margin: 0 auto; padding: 24px; }
+h1 { margin: 0 0 4px; font-size: 28px; }
+p.lead { margin-top: 0; color: #444; }
+.panel { background: #fff; border: 1px solid #d8dee4; border-radius: 10px; padding: 16px; margin: 14px 0; }
+label { display: block; margin: 6px 0; }
+select, input[type=text] { font: inherit; padding: 4px 6px; }
+.status { font-weight: 700; padding: 10px 12px; border-radius: 8px; }
+.locked { background: #fde8e8; color: #8a1c1c; }
+.open { background: #e6f6ea; color: #176b34; }
+pre { white-space: pre-wrap; word-break: break-word; background: #f6f8fa; padding: 12px; border-radius: 8px; margin: 0; }
+.muted { color: #555; }
+</style>
+</head>
+<body>
+<main>
+<h1>The Parking Lot Brief</h1>
+<p class="lead">A 60 second plain English visit summary, a voice script, and calendar reminders. Everything stays locked until a clinician signs off. All fixtures here are synthetic and de-identified.</p>
+
+<section class="panel">
+<label for="fixture">Synthetic visit fixture</label>
+<select id="fixture"></select>
+<label><input type="checkbox" id="approved"> Clinician approved (boolean true)</label>
+<label for="clinician">Clinician id</label>
+<input type="text" id="clinician" value="dr-demo-01" maxlength="64">
+<label for="approvedAt">Approved at</label>
+<input type="text" id="approvedAt" value="2026-12-26T16:00:00-05:00" maxlength="40">
+<label for="audience">Audience</label>
+<select id="audience"><option value="patient">Patient</option><option value="caregiver">Approved caregiver</option></select>
+<label><input type="checkbox" id="consent"> Patient consented to caregiver sharing</label>
+<label><input type="checkbox" id="truthy"> Send approval as the text "true" instead of boolean true (shows fail closed)</label>
+</section>
+
+<section class="panel"><div id="status" class="status locked">Locked</div><ul id="reasons"></ul></section>
+<section class="panel"><h2>60 second brief</h2><pre id="brief"></pre></section>
+<section class="panel"><h2>Voice summary script</h2><pre id="voice"></pre></section>
+<section class="panel"><h2>Calendar reminders (.ics preview)</h2><pre id="ics"></pre></section>
+<p class="muted">This page runs only in your browser. It makes no network calls and stores nothing.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var FIXTURES = {
+    "Streams transcript": { type: "transcript", data: [
+      { id: "s1", transcript: "Your blood pressure is better today.", delimiterBefore: "", time: { start: 1.2, end: 4.0 }, final: true, speakerId: -1, participant: { channel: 0 } },
+      { id: "s2", transcript: "We will increase lisinopril to 20 mg once a day.", delimiterBefore: " ", time: { start: 4.2, end: 8.1 }, final: true, speakerId: -1, participant: { channel: 0 } },
+      { id: "s3", transcript: "Please follow up in two weeks with a blood test.", delimiterBefore: " ", time: { start: 8.3, end: 12.0 }, final: true, speakerId: -1, participant: { channel: 0 } },
+      { id: "s4", transcript: "Call us if you feel dizzy or faint.", delimiterBefore: " ", time: { start: 12.1, end: 15.0 }, final: true, speakerId: -1, participant: { channel: 0 } }
+    ] },
+    "Facts with PHI to redact": { type: "facts", fact: [
+      { id: "f1", text: "New diagnosis of type 2 diabetes. Call back number 555-010-2233.", group: "assessment", isDiscarded: false, source: "core" },
+      { id: "f2", text: "Start metformin 500 mg twice a day with meals.", group: "plan", isDiscarded: false, source: "user" },
+      { id: "f3", text: "Old plan to start insulin.", group: "plan", isDiscarded: true, source: "core" },
+      { id: "f4", text: "Follow up in 1 month. Email clinic@example.com with questions. Lives at 12 Oak Street.", group: "plan", isDiscarded: false, source: "core" },
+      { id: "f5", text: "Go to the emergency room if you have chest pain.", group: "plan", isDiscarded: false, source: "core" }
+    ] },
+    "FHIR R4 Bundle": { resourceType: "Bundle", type: "transaction", timestamp: "2026-12-20T15:00:00+00:00", entry: [
+      { fullUrl: "urn:uuid:p1", resource: { resourceType: "Patient", id: "p1", name: [{ family: "Sample", given: ["Pat"] }], birthDate: "1968-03-15" } },
+      { fullUrl: "urn:uuid:e1", resource: { resourceType: "Encounter", id: "e1", status: "finished", period: { start: "2026-12-20T09:00:00+00:00" } } },
+      { fullUrl: "urn:uuid:c1", resource: { resourceType: "Condition", id: "c1", code: { text: "Left knee pain" }, clinicalStatus: { coding: [{ code: "active" }] } } },
+      { fullUrl: "urn:uuid:c2", resource: { resourceType: "Condition", id: "c2", code: { text: "Pneumonia" }, verificationStatus: { coding: [{ code: "refuted" }] } } },
+      { fullUrl: "urn:uuid:m1", resource: { resourceType: "MedicationRequest", id: "m1", status: "active", medicationCodeableConcept: { text: "Ibuprofen 400 mg" }, dosageInstruction: [{ text: "Take one tablet twice a day with food" }] } },
+      { fullUrl: "urn:uuid:a1", resource: { resourceType: "CarePlan", id: "a1", status: "active", description: "Follow up in 3 weeks. Return if the knee swells or you develop a fever." } }
+    ] }
+  };
+
+  function el(id) { return document.getElementById(id); }
+  function setText(id, text) { el(id).textContent = text; }
+
+  function daysInMonth(y, m) {
+    var leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1] || 0;
+  }
+  function validDate(y, m, d) { return y >= 1900 && y <= 2200 && m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(y, m); }
+  function parseTimestamp(v) {
+    if (typeof v !== "string") return null;
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})(?![\s\S])/.exec(v);
+    if (!m) return null;
+    if (!validDate(+m[1], +m[2], +m[3])) return null;
+    if (+m[4] > 23 || +m[5] > 59 || +m[6] > 59) return null;
+    return v;
+  }
+
+  function redact(text) {
+    return String(text)
+      .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[SSN REDACTED]")
+      .replace(/\b(?:MRN|medical record(?: number)?)\s*(?:is|:|#)?\s*[A-Za-z0-9-]{3,}/gi, "[MRN REDACTED]")
+      .replace(/\b(?:DOB|date of birth|born on)\s*(?:is|:)?\s*\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}/gi, "[DOB REDACTED]")
+      .replace(/(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g, "[PHONE REDACTED]")
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL REDACTED]")
+      .replace(/\b\d{1,6}\s+(?:[A-Za-z]+\s+){1,3}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Place|Pl)\b\.?/gi, "[ADDRESS REDACTED]");
+  }
+
+  var RED = /\b(?:call (?:us|the office|the clinic|911|your doctor|the doctor)|go to (?:the )?(?:emergency|er|hospital)|emergency|911|if you (?:have|develop|notice|feel|experience)|return if|gets worse)\b/i;
+  var MED = /\b(?:take|taking|start|stop|increase|decrease|prescrib\w*|refill\w*|dose|mg|mcg|tablet|inhaler|medication|medicine)\b/i;
+  var FOLLOW = /\b(?:follow[ -]?up|come back|return in|appointment|in \d+ (?:days?|weeks?|months?)|in (?:one|two|three|four|six|a) (?:days?|weeks?|months?)|next (?:week|month)|blood test|referral)\b/i;
+
+  function sentences(text) {
+    return text.split(/(?<=[.!?])\s+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+  function classify(text, out) {
+    sentences(text).forEach(function (s) {
+      if (RED.test(s)) out.redFlags.push(s);
+      else if (MED.test(s)) out.meds.push(s);
+      else if (FOLLOW.test(s)) out.followUps.push(s);
+      else out.changed.push(s);
+    });
+  }
+  function codeText(cc) {
+    if (!cc || typeof cc !== "object") return "";
+    if (typeof cc.text === "string" && cc.text) return cc.text;
+    if (Array.isArray(cc.coding)) {
+      for (var i = 0; i < cc.coding.length; i++) if (cc.coding[i] && typeof cc.coding[i].display === "string") return cc.coding[i].display;
+    }
+    return "";
+  }
+  function statusCode(v) {
+    if (!v) return "";
+    if (typeof v === "string") return v;
+    if (Array.isArray(v.coding) && v.coding[0] && typeof v.coding[0].code === "string") return v.coding[0].code;
+    return "";
+  }
+
+  function extract(doc) {
+    var out = { changed: [], meds: [], followUps: [], redFlags: [] };
+    var anchor = null;
+    var names = [];
+    if (doc.type === "transcript" && Array.isArray(doc.data)) {
+      var parts = [];
+      doc.data.forEach(function (seg, i) {
+        if (seg.final === false) return;
+        if (i > 0) parts.push(seg.delimiterBefore === undefined ? " " : seg.delimiterBefore);
+        parts.push(seg.transcript);
+      });
+      classify(parts.join("").replace(/\s+/g, " ").trim(), out);
+    } else if (Array.isArray(doc.fact)) {
+      doc.fact.forEach(function (f) {
+        if (f.isDiscarded === true) return;
+        if (/medication/.test(f.group || "")) out.meds.push(f.text);
+        else if (/plan/.test(f.group || "")) classify(f.text, out);
+        else out.changed.push(f.text);
+      });
+    } else if (doc.resourceType === "Bundle") {
+      doc.entry.forEach(function (e) {
+        var r = e.resource;
+        if (r.resourceType === "Patient" && Array.isArray(r.name)) {
+          r.name.forEach(function (n) { if (n.family) names.push(n.family); (n.given || []).forEach(function (g) { names.push(g); }); });
+        } else if (r.resourceType === "Encounter" && r.period && r.period.start) {
+          anchor = r.period.start.slice(0, 10);
+        } else if (r.resourceType === "Condition") {
+          var t = codeText(r.code);
+          if (statusCode(r.verificationStatus) === "refuted") t = "Ruled out: " + t;
+          out.changed.push(t);
+        } else if (r.resourceType === "MedicationRequest") {
+          var dose = (r.dosageInstruction || []).map(function (d) { return d.text; }).join("; ");
+          out.meds.push(codeText(r.medicationCodeableConcept) + (dose ? ". " + dose : ""));
+        } else if (r.resourceType === "CarePlan") {
+          classify(r.description || "", out);
+        }
+      });
+    }
+    ["changed", "meds", "followUps", "redFlags"].forEach(function (k) {
+      out[k] = out[k].map(function (s) {
+        var t = redact(s);
+        names.forEach(function (n) { if (n && n.length >= 3) t = t.split(n).join("[IDENTIFIER REDACTED]"); });
+        return t;
+      });
+    });
+    return { sections: out, anchor: anchor };
+  }
+
+  function cap(s) { s = s.trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?](?![\s\S])/.test(s) ? "" : ".") : s; }
+  var NONE = {
+    changed: "No changes were found in this visit record. Ask your clinician to confirm.",
+    meds: "No medicine changes were found in this visit record. Keep taking your medicines as before unless your clinician told you otherwise.",
+    followUps: "No follow up steps were found in this visit record. Ask your clinician if you need a follow up visit.",
+    redFlags: "No specific warning symptoms were stated in this visit record. Ask your clinician which symptoms should prompt a call."
+  };
+  function briefText(s, audience) {
+    var lines = [audience === "caregiver" ? "Visit summary for the patient and approved caregiver" : "Your visit summary", ""];
+    [["What changed", "changed"], ["Medicines and schedule", "meds"], ["Follow up steps", "followUps"], ["Call back if you notice", "redFlags"]].forEach(function (pair) {
+      lines.push(pair[0]);
+      (s[pair[1]].length ? s[pair[1]] : [NONE[pair[1]]]).forEach(function (x) { lines.push("- " + cap(x)); });
+      lines.push("");
+    });
+    lines.push("Your clinician reviewed and approved this summary. If anything here does not match what your clinician told you, follow your clinician.");
+    return lines.join("\n");
+  }
+  function voiceText(s, audience) {
+    var parts = [audience === "caregiver" ? "Here is the visit summary for the patient and approved caregiver." : "Here is your visit summary."];
+    [["What changed.", "changed"], ["Medicines.", "meds"], ["Follow up.", "followUps"], ["Call back if you notice.", "redFlags"]].forEach(function (pair) {
+      parts.push(pair[0]);
+      (s[pair[1]].length ? s[pair[1]] : [NONE[pair[1]]]).forEach(function (x) { parts.push(cap(x)); });
+    });
+    parts.push("Your clinician approved this summary.");
+    var words = [];
+    var trimmed = false;
+    parts.forEach(function (p) {
+      var w = p.split(/\s+/).filter(Boolean);
+      if (words.length + w.length > 140) { trimmed = true; return; }
+      if (!trimmed) words = words.concat(w);
+    });
+    return words.join(" ") + (trimmed ? " The written summary has the rest." : "");
+  }
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function ymd(d) { return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()); }
+  function addDays(iso, n) { var p = iso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n)); }
+  function esc(v) { return String(v).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r\n|\r|\n/g, "\\n"); }
+  function icsText(s, anchor) {
+    var L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ISU//corti-parking-lot-brief 0.1.0//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+    s.meds.forEach(function (m) {
+      var times = /twice a day/i.test(m) ? ["080000", "200000"] : ["090000"];
+      times.forEach(function (t) {
+        L.push("BEGIN:VEVENT", "DTSTART:" + anchor.replace(/-/g, "") + "T" + t, "RRULE:FREQ=DAILY;COUNT=30", "SUMMARY:Medicine reminder", "DESCRIPTION:" + esc(m), "END:VEVENT");
+      });
+    });
+    s.followUps.forEach(function (f) {
+      var m = /\bin (\d{1,3}|one|two|three|four|six) (day|week|month)s?\b/i.exec(f);
+      var words = { one: 1, two: 2, three: 3, four: 4, six: 6 };
+      var day = addDays(anchor, 7);
+      if (m) {
+        var n = /^\d+(?![\s\S])/.test(m[1]) ? +m[1] : words[m[1].toLowerCase()];
+        var unit = m[2].toLowerCase();
+        day = addDays(anchor, unit === "day" ? n : unit === "week" ? n * 7 : n * 30);
+      }
+      var remind = new Date(day.getTime() - 86400000);
+      L.push("BEGIN:VEVENT", "DTSTART;VALUE=DATE:" + ymd(remind), "SUMMARY:Follow up reminder", "DESCRIPTION:" + esc(f), "END:VEVENT");
+    });
+    L.push("END:VCALENDAR");
+    return L.join("\r\n");
+  }
+
+  function render() {
+    var doc = FIXTURES[el("fixture").value];
+    var reasons = [];
+    var approved = el("truthy").checked ? "true" : el("approved").checked;
+    if (approved !== true) reasons.push("Clinician sign off is required. Approval must be boolean true.");
+    var cid = el("clinician").value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}(?![\s\S])/.test(cid)) reasons.push("A non empty clinician id is required.");
+    if (!parseTimestamp(el("approvedAt").value.trim())) reasons.push("A valid approval timestamp with timezone is required.");
+    var audience = el("audience").value;
+    if (audience === "caregiver" && el("consent").checked !== true) reasons.push("Caregiver sharing requires patient consent.");
+    var status = el("status");
+    var list = el("reasons");
+    while (list.firstChild) list.removeChild(list.firstChild);
+    if (reasons.length) {
+      status.className = "status locked";
+      status.textContent = "Locked. Shareable output is withheld.";
+      reasons.forEach(function (r) { var li = document.createElement("li"); li.textContent = r; list.appendChild(li); });
+      setText("brief", "Withheld until clinician sign off.");
+      setText("voice", "Withheld until clinician sign off.");
+      setText("ics", "Withheld until clinician sign off.");
+      return;
+    }
+    var x = extract(doc);
+    var anchor = x.anchor || el("approvedAt").value.slice(0, 10);
+    status.className = "status open";
+    status.textContent = "Unlocked by clinician sign off. Identifiers are redacted.";
+    setText("brief", briefText(x.sections, audience));
+    setText("voice", voiceText(x.sections, audience));
+    setText("ics", icsText(x.sections, anchor));
+  }
+
+  var sel = el("fixture");
+  Object.keys(FIXTURES).forEach(function (k) { var o = document.createElement("option"); o.value = k; o.textContent = k; sel.appendChild(o); });
+  ["fixture", "approved", "clinician", "approvedAt", "audience", "consent", "truthy"].forEach(function (id) {
+    el(id).addEventListener("input", render);
+    el(id).addEventListener("change", render);
+  });
+  render();
+})();
+<\/script>
+</body>
+</html>

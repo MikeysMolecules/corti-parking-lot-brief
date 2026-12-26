@@ -1,0 +1,122 @@
+{
+  "bundle": {
+    "resourceType": "Bundle",
+    "type": "transaction",
+    "timestamp": "2026-12-20T15:00:00+00:00",
+    "entry": [
+      {
+        "fullUrl": "urn:uuid:p1",
+        "resource": {
+          "resourceType": "Patient",
+          "id": "p1",
+          "name": [
+            {
+              "family": "Sample",
+              "given": [
+                "Pat"
+              ]
+            }
+          ],
+          "birthDate": "1968-03-15"
+        },
+        "request": {
+          "method": "POST",
+          "url": "Patient"
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:e1",
+        "resource": {
+          "resourceType": "Encounter",
+          "id": "e1",
+          "status": "finished",
+          "period": {
+            "start": "2026-12-20T09:00:00+00:00"
+          }
+        },
+        "request": {
+          "method": "POST",
+          "url": "Encounter"
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:c1",
+        "resource": {
+          "resourceType": "Condition",
+          "id": "c1",
+          "code": {
+            "text": "Left knee pain"
+          },
+          "clinicalStatus": {
+            "coding": [
+              {
+                "code": "active"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "POST",
+          "url": "Condition"
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:c2",
+        "resource": {
+          "resourceType": "Condition",
+          "id": "c2",
+          "code": {
+            "text": "Pneumonia"
+          },
+          "verificationStatus": {
+            "coding": [
+              {
+                "code": "refuted"
+              }
+            ]
+          }
+        },
+        "request": {
+          "method": "POST",
+          "url": "Condition"
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:m1",
+        "resource": {
+          "resourceType": "MedicationRequest",
+          "id": "m1",
+          "status": "active",
+          "medicationCodeableConcept": {
+            "text": "Ibuprofen 400 mg"
+          },
+          "dosageInstruction": [
+            {
+              "text": "Take one tablet twice a day with food"
+            }
+          ]
+        },
+        "request": {
+          "method": "POST",
+          "url": "MedicationRequest"
+        }
+      },
+      {
+        "fullUrl": "urn:uuid:a1",
+        "resource": {
+          "resourceType": "CarePlan",
+          "id": "a1",
+          "status": "active",
+          "description": "Follow up in 3 weeks. Return if the knee swells or you develop a fever."
+        },
+        "request": {
+          "method": "POST",
+          "url": "CarePlan"
+        }
+      }
+    ]
+  },
+  "usageInfo": {
+    "creditsConsumed": 1
+  }
+}

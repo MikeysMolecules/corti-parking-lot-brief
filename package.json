@@ -1,0 +1,36 @@
+{
+  "name": "corti-parking-lot-brief",
+  "version": "0.1.0",
+  "description": "Offline CLI, local stdio MCP server, and static demo that turn Corti visit transcripts, facts, or FHIR R4 Bundles into a clinician approved plain English patient brief, voice script, and calendar reminders.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "corti-parking-lot-brief": "./bin/corti-parking-lot-brief.mjs",
+    "corti-parking-lot-brief-mcp": "./bin/corti-parking-lot-brief-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "fixtures/",
+    "demo/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "corti",
+    "fhir",
+    "fhir-r4",
+    "patient-brief",
+    "mcp",
+    "clinical-ai"
+  ]
+}
